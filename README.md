@@ -1,53 +1,41 @@
-# 問い合わせメール仕分けデモ（LLM）
+# 問い合わせメール仕分けデモ
 
-問い合わせメールを LLM で読み、**カテゴリ・緊急度・人の確認要否・返信の下書き**を作る小さなサンプルです。
-「こういう進め方と品質で作ります」を示すための参考実装で、完成品ではありません。
+問い合わせメールを AI が仕分けて、返信の下書きを作るサンプルです。
+進め方を示すための参考実装で、完成品ではありません。
 
-- デモ（ブラウザで見られます）: GitHub Pages の `docs/index.html`
-  - 架空の予約管理サービス宛てのダミーメール15件を、あらかじめ処理した結果を表示しています
-  - 実在の会社・個人の情報は含みません
+デモ: https://niqniqniqq.github.io/inquiry-triage-demo/
 
-## 方針
-| 項目 | 内容 |
-|---|---|
-| 入力 | 問い合わせメール（差出人・件名・本文） |
-| 出力 | カテゴリ（6種）・緊急度（高/中/低）・人の確認要否・要件の要約・判断理由・返信の下書き |
-| 完了条件 | 期待値（人が付けた正解）と比べて、カテゴリと緊急度の一致率を出せる。緊急「高」を取りこぼさない |
-| 範囲外 | メールの送信（下書きまで）、メールの取り込み、実データでの運用 |
+## できること
+- カテゴリ・緊急度・人の確認が要るかを判定
+- 返信の下書きを作成（金額や日付は【要確認】と残す）
+- 正解データとの一致率を計算（カテゴリ100%・緊急度93%）
 
-着手前にこの表（入出力・完了条件・範囲外）をお客様と合意してから作る、という進め方を想定しています。
-
-### 作りの工夫
-- **LLM の出力をそのまま使わない。** JSON の形・カテゴリ・緊急度を検証し、通らなければ1回だけ再試行します。
-  それでもだめなら緊急度「高」で人に回します（取りこぼさない側に倒す）
-- **推測で事実を書かせない。** 金額・日付・障害の原因など確認が必要なことは、下書きに `【要確認: …】` と残させます
-- **評価できるようにする。** 期待値との一致率を出すスクリプト付き。プロンプトやモデルを変えたときに数字で比べられます
-- **LLM を差し替えやすくする。** 呼び出し口は `triage/llm.py` の1か所だけです。標準ライブラリのみで動き、追加パッケージは不要です
+## 作りの工夫
+- AI の出力は検証し、おかしければやり直す。それでもだめなら人に回す
+- 使う AI は `triage/llm.py` だけ変えれば差し替えられる
+- Python の標準ライブラリだけで動く
 
 ## 構成
 ```
-data/emails.jsonl     ダミーの問い合わせメール15件（期待値つき）
-triage/prompt.md      仕分けの指示（カテゴリ・緊急度の定義、出力形式）
-triage/core.py        仕分けの本体（プロンプト作成 → LLM → 検証 → 再試行）
-triage/llm.py         LLM の呼び出し口（Claude Code CLI / Anthropic API）
-triage/evaluate.py    期待値との一致率・緊急「高」の検出率
-triage/run.py         まとめて処理して docs/results.json に書く
-docs/index.html       デモのページ（results.json を読んで表示）
-tests/                テスト（LLM は偽物に差し替えて検証）
+data/emails.jsonl   ダミーメール15件（正解付き）
+triage/prompt.md    AI への指示
+triage/core.py      仕分けの本体
+triage/llm.py       AI の呼び出し
+triage/evaluate.py  一致率の計算
+triage/run.py       まとめて処理
+docs/               デモのページ
+tests/              テスト
 ```
 
 ## 動かし方
-Python 3.10 以上。追加のインストールは不要です。
 ```bash
-python3 -m unittest discover -s tests -t .           # テスト（LLM は呼びません）
-python3 -m triage.run --backend claude --model sonnet # ローカルの Claude Code で処理
-ANTHROPIC_API_KEY=... python3 -m triage.run --backend anthropic   # Anthropic API で処理
-python3 -m http.server -d docs 8000                   # http://localhost:8000 でデモを確認
+python3 -m unittest discover -s tests -t .            # テスト
+python3 -m triage.run --backend claude --model sonnet  # Claude Code で処理
+python3 -m http.server -d docs 8000                    # デモを表示
 ```
+Anthropic API を使う場合は `ANTHROPIC_API_KEY` を設定し、`--backend anthropic` を付けます。
 
 ## 本番で追加するもの
-- メールの取り込み（Gmail / IMAP / 問い合わせフォーム）と、結果の連携先（Slack・スプレッドシート・チケット管理）
-- よくある質問や料金表を参照して下書きの精度を上げる仕組み（RAG）
-- 個人情報のマスキング、ログの保存期間、LLM に送ってよいデータの線引き
-- 処理件数・失敗率・費用の監視と、失敗時の通知
-- 実データでの期待値づくりと、評価を回しながらのプロンプト改善
+- Gmail などからの取り込みと、Slack・スプレッドシートへの連携
+- FAQ や料金表を参照した下書き
+- 個人情報の扱い、費用と失敗の監視
