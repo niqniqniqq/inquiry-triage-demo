@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>問い合わせメール仕分けデモ（LLM）</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1f2328; --muted: #656d76; --line: #d8dee4;
+    --accent: #2f6feb; --high: #cf222e; --mid: #bf8700; --low: #57606a; --ok: #1a7f37;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+         background: var(--bg); color: var(--text); line-height: 1.7; }
+  header { background: var(--card); border-bottom: 1px solid var(--line); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h2 { font-size: 1.05rem; margin: 28px 0 10px; }
+  .lead { color: var(--muted); margin: 0; }
+  .note { font-size: .85rem; color: var(--muted); }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 16px; }
+  .metric { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .metric b { display: block; font-size: 1.6rem; line-height: 1.2; }
+  .metric span { font-size: .82rem; color: var(--muted); }
+  .filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+  .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 3px 12px;
+          font-size: .85rem; cursor: pointer; color: var(--text); }
+  .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .grid { display: grid; grid-template-columns: minmax(300px, 420px) 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  .list { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .item { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line);
+          background: none; padding: 10px 14px; cursor: pointer; font: inherit; color: inherit; }
+  .item:last-child { border-bottom: 0; }
+  .item:hover { background: #f3f6fb; }
+  .item[aria-selected="true"] { background: #eaf1ff; box-shadow: inset 3px 0 0 var(--accent); }
+  .item .subj { font-weight: 600; display: block; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: .78rem; margin-top: 2px; }
+  .badge { border-radius: 4px; padding: 0 6px; border: 1px solid currentColor; white-space: nowrap; }
+  .u-高 { color: var(--high); } .u-中 { color: var(--mid); } .u-低 { color: var(--low); }
+  .cat { color: var(--accent); }
+  .human { color: #8250df; }
+  .miss { color: var(--high); font-weight: 600; }
+  .hit { color: var(--ok); }
+  .detail { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; position: sticky; top: 12px; }
+  .detail h3 { margin: 0 0 4px; font-size: 1.1rem; }
+  .mail { background: var(--bg); border-radius: 8px; padding: 10px 14px; white-space: pre-wrap; font-size: .92rem; }
+  .row { display: grid; grid-template-columns: 7.5em 1fr; gap: 4px 12px; margin: 12px 0; font-size: .92rem; }
+  .row dt { color: var(--muted); } .row dd { margin: 0; }
+  .draft { border-left: 3px solid var(--accent); padding: 8px 14px; white-space: pre-wrap; font-size: .92rem; background: #fbfcfe; }
+  mark { background: #fff1c2; padding: 0 2px; border-radius: 3px; }
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: .9rem; }
+  .flow span { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+  .flow i { color: var(--muted); font-style: normal; }
+  ul { padding-left: 1.2em; }
+  footer { color: var(--muted); font-size: .82rem; padding-bottom: 40px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>問い合わせメール仕分けデモ</h1>
+    <p class="lead">LLM が問い合わせメールを読み、<b>カテゴリ・緊急度・人の確認要否・返信の下書き</b>を作ります。返信は送信せず、人が確認してから送る前提です。</p>
+    <p class="note">架空の予約管理サービス宛てのダミーメール15件を、あらかじめ処理した結果を表示しています（<span id="gen"></span>）。実在の会社・個人の情報は含みません。</p>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="metrics" id="metrics"></div>
+  <p class="note">一致率は、人が付けた正解（期待値）との比較です。プロンプトやモデルを変えたときに、良くなったか悪くなったかをこの数字で確かめます。</p>
+
+  <h2>メール一覧</h2>
+  <div class="filters" id="filters" role="group" aria-label="絞り込み"></div>
+  <div class="grid">
+    <div class="list" id="list" role="listbox" aria-label="メール一覧"></div>
+    <section class="detail" id="detail" aria-live="polite"></section>
+  </div>
+
+  <h2>仕組み</h2>
+  <div class="flow">
+    <span>メール受信</span><i>→</i><span>LLM で仕分け・下書き</span><i>→</i>
+    <span>出力の検証（形式・カテゴリ・緊急度）</span><i>→</i><span>通らなければ再試行 → だめなら人へ</span><i>→</i>
+    <span>人が確認して送信</span>
+  </div>
+  <ul>
+    <li>LLM の出力はそのまま使わず、JSON の形と値を検証します。2回失敗したら緊急度「高」で人に回し、取りこぼさない側に倒します。</li>
+    <li>金額・日付・障害の原因など、確認が必要な事実は推測で書かせず <mark>【要確認: …】</mark> として残します。</li>
+    <li>解約・強い不満・金額の訂正・障害は「人の確認が必須」にします。</li>
+    <li>LLM の呼び出し口は1か所にまとめてあり、利用する LLM（Claude・OpenAI・Gemini など）に差し替えられます。</li>
+  </ul>
+
+  <h2>本番で追加するもの（このデモには含めていません）</h2>
+  <ul>
+    <li>メールの取り込み（Gmail / IMAP / 問い合わせフォーム）と、結果の連携先（Slack・スプレッドシート・チケット管理）</li>
+    <li>よくある質問や料金表を参照して下書きの精度を上げる仕組み（RAG）</li>
+    <li>個人情報のマスキング、ログの保存期間、LLM に送ってよいデータの線引き</li>
+    <li>処理件数・失敗率・費用の監視と、失敗時の通知</li>
+    <li>実データでの期待値づくりと、評価を回しながらのプロンプト改善</li>
+  </ul>
+</main>
+
+<footer class="wrap">
+  ソースコード: <a id="repo" href="#">GitHub</a> ／ 仕分けの処理は Python（標準ライブラリのみ）。テストと評価スクリプトを含みます。
+</footer>
+
+<script>
+const URG = ["高", "中", "低"];
+const state = { filter: "すべて", selected: null, data: null };
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const markCheck = (s) => esc(s).replace(/【要確認[:：][^】]*】/g, (m) => `<mark>${m}</mark>`);
+const pct = (v) => (v == null ? "-" : `${Math.round(v * 100)}%`);
+const isMiss = (it) => it.expected && (it.expected.category !== it.result.category || it.expected.urgency !== it.result.urgency);
+
+function renderMetrics(ev, n) {
+  const m = [
+    [pct(ev.category_accuracy), "カテゴリの一致率"],
+    [pct(ev.urgency_accuracy), "緊急度の一致率"],
+    [pct(ev.high_urgency_recall), "緊急「高」の検出率（取りこぼし防止）"],
+    [`${ev.needs_human} / ${n}`, "人の確認が必須と判定"],
+  ];
+  document.getElementById("metrics").innerHTML =
+    m.map(([v, l]) => `<div class="metric"><b>${v}</b><span>${l}</span></div>`).join("");
+}
+
+function filters(items) {
+  const cats = [...new Set(items.map((i) => i.result.category))];
+  return ["すべて", "緊急度：高", "人の確認", "期待値と違う", ...cats];
+}
+
+function match(it, f) {
+  if (f === "すべて") return true;
+  if (f === "緊急度：高") return it.result.urgency === "高";
+  if (f === "人の確認") return it.result.needs_human;
+  if (f === "期待値と違う") return isMiss(it);
+  return it.result.category === f;
+}
+
+function renderFilters() {
+  const el = document.getElementById("filters");
+  el.innerHTML = filters(state.data.items).map((f) =>
+    `<button class="chip" aria-pressed="${f === state.filter}" data-f="${esc(f)}">${esc(f)}</button>`).join("");
+  el.querySelectorAll("button").forEach((b) => b.onclick = () => { state.filter = b.dataset.f; render(); });
+}
+
+function renderList() {
+  const items = state.data.items
+    .filter((it) => match(it, state.filter))
+    .sort((a, b) => URG.indexOf(a.result.urgency) - URG.indexOf(b.result.urgency));
+  if (!items.some((it) => it.id === state.selected)) state.selected = items[0]?.id ?? null;
+  document.getElementById("list").innerHTML = items.map((it) => `
+    <button class="item" role="option" aria-selected="${it.id === state.selected}" data-id="${it.id}">
+      <span class="subj">${esc(it.subject)}</span>
+      <span class="tags">
+        <span class="badge u-${it.result.urgency}">緊急度 ${it.result.urgency}</span>
+        <span class="badge cat">${esc(it.result.category)}</span>
+        ${it.result.needs_human ? '<span class="badge human">人の確認</span>' : ""}
+        ${isMiss(it) ? '<span class="miss">期待値と違う</span>' : ""}
+      </span>
+    </button>`).join("") || '<p class="wrap note">該当するメールはありません。</p>';
+  document.querySelectorAll(".item").forEach((b) => b.onclick = () => { state.selected = b.dataset.id; render(); });
+}
+
+function renderDetail() {
+  const it = state.data.items.find((i) => i.id === state.selected);
+  const el = document.getElementById("detail");
+  if (!it) { el.innerHTML = ""; return; }
+  const r = it.result, e = it.expected;
+  const cmp = (key) => !e ? "" : (e[key] === r[key] ? '<span class="hit">✓ 期待値どおり</span>' : `<span class="miss">期待値は「${esc(e[key])}」</span>`);
+  el.innerHTML = `
+    <h3>${esc(it.subject)}</h3>
+    <div class="note">差出人: ${esc(it.from)}</div>
+    <div class="mail">${esc(it.body)}</div>
+    <dl class="row">
+      <dt>カテゴリ</dt><dd><span class="badge cat">${esc(r.category)}</span> ${cmp("category")}</dd>
+      <dt>緊急度</dt><dd><span class="badge u-${r.urgency}">${r.urgency}</span> ${cmp("urgency")}</dd>
+      <dt>人の確認</dt><dd>${r.needs_human ? '<span class="human">必須</span>' : "不要（下書きを軽く確認して送信）"}</dd>
+      <dt>要件</dt><dd>${esc(r.summary)}</dd>
+      <dt>判断の理由</dt><dd>${esc(r.reason)}</dd>
+    </dl>
+    <div class="note">返信の下書き（送信はしません）</div>
+    <div class="draft">${r.ok ? markCheck(r.reply_draft) : `自動で仕分けできなかったため、人が対応します（${esc(r.error)}）`}</div>`;
+}
+
+function render() { renderFilters(); renderList(); renderDetail(); }
+
+fetch("results.json").then((r) => r.json()).then((d) => {
+  state.data = d;
+  document.getElementById("gen").textContent = `処理日 ${d.generated_at.slice(0, 10)}`;
+  renderMetrics(d.evaluation, d.items.length);
+  const repo = location.hostname.endsWith("github.io")
+    ? `https://github.com/${location.hostname.split(".")[0]}/${location.pathname.split("/")[1]}` : "#";
+  document.getElementById("repo").href = repo;
+  render();
+}).catch(() => {
+  document.getElementById("detail").innerHTML = '<p class="note">結果ファイル（results.json）を読み込めませんでした。</p>';
+});
+</script>
+</body>
+</html>
